@@ -32,3 +32,16 @@ test('empty draft does not call the model', async ($, on) => {
   expect(called).toBe(false)
   await ui.unmount()
 })
+
+test('"pm:" rewrites the prompt before it is sent', async ($, on) => {
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('model.complete', (_, e) => {
+    expect(e.prompt).toContain('make essay better')
+    return { value: { isAnswered: true, text: 'Improve my essay.', model: 'm', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } } as never
+  })
+  let sent = ''
+  on('prompt.submit', (_, e) => { sent = e.text; return { text: e.text } as never })
+  await $.prompt.submit({ text: 'pm: make essay better' } as never)
+  expect(sent).toBe('Improve my essay.')
+})

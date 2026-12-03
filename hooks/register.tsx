@@ -14,31 +14,38 @@ Rules:
 - Write in the user's voice (first person, "I want...", "Can you..."). Keep their spelling conventions (Irish/UK English).
 - Output ONLY the rewritten prompt. No preamble, no quotes, no explanation, no markdown fences around the whole thing.`
 
+async function improve($: EngineInterface, draft: string): Promise<string | null> {
+  const r = await $.model.complete({
+    model: 'sonnet',
+    system: SYSTEM,
+    prompt: `Rewrite this rough prompt:\n\n<rough_prompt>\n${draft}\n</rough_prompt>`,
+    maxTokens: 2000,
+    timeoutMs: 60000,
+  })
+  if (!r.isAnswered || !r.text.trim()) {
+    $.ui.toast(`Prompt Master failed (${r.isAnswered ? 'empty reply' : r.reason}).`)
+    return null
+  }
+  return r.text.trim()
+}
+
+// The button: works where the mod can read the prompt box (the terminal).
 async function rewrite($: EngineInterface) {
   if (await read($, isBusy)) return
   const { text } = await $.prompt.read()
   const draft = text.trim()
   if (!draft) {
-    $.ui.toast('Type a rough prompt first, then hit Prompt Master.')
+    $.ui.toast('Prompt Master cannot see this prompt box (the Claude app keeps it private). Start your message with "pm:" instead, e.g. "pm: fix my essay intro".')
     return
   }
   await update($, isBusy, () => true)
   $.ui.status('Prompt Master: rewriting...')
   try {
-    const r = await $.model.complete({
-      model: 'sonnet',
-      system: SYSTEM,
-      prompt: `Rewrite this rough prompt:\n\n<rough_prompt>\n${draft}\n</rough_prompt>`,
-      maxTokens: 2000,
-      timeoutMs: 60000,
-    })
-    if (!r.isAnswered || !r.text.trim()) {
-      $.ui.toast(`Prompt Master failed (${r.isAnswered ? 'empty reply' : r.reason}). Your draft is untouched.`)
-      return
-    }
+    const better = await improve($, draft)
+    if (better === null) return
     await update($, original, () => text)
-    const filled = await $.prompt.fill({ text: r.text.trim(), mode: 'replace' })
-    if (!filled.isFilled) $.ui.toast('Could not write into the prompt box.')
+    const filled = await $.prompt.fill({ text: better, mode: 'replace' })
+    if (!filled.isFilled) $.ui.toast('Could not write into the prompt box. Start your message with "pm:" instead.')
   } finally {
     await update($, isBusy, () => false)
     $.ui.status(undefined)
@@ -49,18 +56,17 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'prompt-master',
-      description: 'Rewrite the given rough prompt into a better one and put it in the prompt box',
+      description: 'Rewrite a rough prompt into a better one (or start any message with pm:)',
     })
     return next(e)
   })
 
-  // "/prompt-master <rough prompt>" also works, for surfaces without the button.
+  // "/prompt-master <rough prompt>": shows the rewrite so you can copy it.
   on('command.run', { command: 'prompt-master' }, async ($, e) => {
     const rough = (e.args ?? '').trim()
-    if (!rough) return { text: 'Usage: /prompt-master <your rough prompt>, or type a draft and press the Prompt Master button.' }
-    await $.prompt.fill({ text: rough, mode: 'replace' })
-    void rewrite($)
-    return { text: 'Rewriting... the improved prompt will land in your prompt box.' }
+    if (!rough) return { text: 'Usage: /prompt-master <your rough prompt>. Or start any message with "pm:" to rewrite and send it in one go.' }
+    const better = await improve($, rough)
+    return { text: better ?? 'Prompt Master failed, try again.' }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -90,9 +96,20 @@ export const register: Register = on => {
     )
   })
 
-  // Once a prompt is sent, the undo copy is stale.
+  // "pm: <rough prompt>": rewrite it, then send the better version. Works in the app.
   on('prompt.submit', async ($, e, next) => {
     await update($, original, () => null)
-    return next(e)
+    const m = /^\s*pm:\s*([\s\S]+)$/i.exec(e.text)
+    if (!m) return next(e)
+    const rough = (m[1] ?? '').trim()
+    $.ui.status('Prompt Master: rewriting...')
+    try {
+      const better = await improve($, rough)
+      if (better === null) return next({ ...e, text: rough })
+      $.ui.toast('Prompt Master rewrote your prompt before sending.')
+      return next({ ...e, text: better })
+    } finally {
+      $.ui.status(undefined)
+    }
   })
 }
